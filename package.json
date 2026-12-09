@@ -19,12 +19,12 @@
     "hono": "4.13.16"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.10.0",
+    "@cloudflare/vitest-plugin": "1.11.1",
     "@msw/cloudflare": "0.2.0",
     "msw": "3.0.3",
     "prettier": "3.10.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2",
-    "wrangler": "4.169.0"
+    "wrangler": "4.172.1"
   }
 }
