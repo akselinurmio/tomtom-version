@@ -22,8 +22,5 @@
   },
   "vars": {
     "WEB_PAGE_URL": "https://help.tomtom.com/hc/en-gb/articles/360013959519-Latest-maps-for-navigation-devices"
-  },
-  "secrets": {
-    "required": ["RESEND_API_KEY", "NOTIFY_EMAIL"]
   }
 }

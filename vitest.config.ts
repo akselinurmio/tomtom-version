@@ -7,12 +7,6 @@ export default defineConfig({
       wrangler: {
         configPath: "./wrangler.jsonc",
       },
-      miniflare: {
-        bindings: {
-          RESEND_API_KEY: "test-key",
-          NOTIFY_EMAIL: "test@example.com",
-        },
-      },
     }),
   ],
 });
