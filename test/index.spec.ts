@@ -26,13 +26,6 @@ type VersionEntry = {
   checked_at: number;
 };
 
-type NotificationEmail = {
-  from: string;
-  to: string;
-  subject: string;
-  text: string;
-};
-
 const FIXED_NOW_MS = Temporal.Instant.from(
   "2026-01-15T12:00:00Z",
 ).epochMilliseconds;
@@ -70,7 +63,6 @@ function seedCurrentState(version: string, checkedAt = 0) {
 }
 
 const MAP_VERSION_PAGE = "https://help.tomtom.com/hc/*";
-const RESEND_EMAILS = "https://api.resend.com/emails";
 
 function stubMapVersionPage(version: string) {
   network.use(
@@ -90,32 +82,6 @@ function stubMapVersionPageDown() {
       { once: true },
     ),
   );
-}
-
-function captureNotificationEmail() {
-  const captured: { email: NotificationEmail | null } = { email: null };
-  network.use(
-    http.post<never, NotificationEmail>(
-      RESEND_EMAILS,
-      async ({ request }) => {
-        captured.email = await request.json();
-        return HttpResponse.json({ id: "test-id" });
-      },
-      { once: true },
-    ),
-  );
-  return captured;
-}
-
-function captureNotificationEmails() {
-  const captured: NotificationEmail[] = [];
-  network.use(
-    http.post<never, NotificationEmail>(RESEND_EMAILS, async ({ request }) => {
-      captured.push(await request.json());
-      return HttpResponse.json({ id: "test-id" });
-    }),
-  );
-  return captured;
 }
 
 function seedChange(date: string, fromVersion: string, toVersion: string) {
@@ -156,7 +122,6 @@ it("index page counts a release late yesterday as 1 day ago, not today", async (
   vi.setSystemTime(releasedAt.epochMilliseconds);
   await seedCurrentState("2024");
   stubMapVersionPage("2025");
-  captureNotificationEmail();
   await runScheduledCheck();
 
   vi.setSystemTime(releasedAt.add({ hours: 12 }).epochMilliseconds);
@@ -172,7 +137,6 @@ it("index page says a release from earlier today was released today", async () =
   vi.setSystemTime(releasedAt.epochMilliseconds);
   await seedCurrentState("2024");
   stubMapVersionPage("2025");
-  captureNotificationEmail();
   await runScheduledCheck();
 
   vi.setSystemTime(releasedAt.add({ hours: 22 }).epochMilliseconds);
@@ -217,18 +181,11 @@ it("/v1/current returns 500 with JSON error when KV data is corrupt", async () =
   expect(json.error).toBeTruthy();
 });
 
-it("scheduled job emails a notification when the map version changes", async () => {
+it("scheduled job records a change when the map version changes", async () => {
   await seedCurrentState("2024");
   stubMapVersionPage("2025");
-  const captured = captureNotificationEmail();
 
   await runScheduledCheck();
-
-  expect(captured.email).not.toBeNull();
-  expect(captured.email!.to).toBe("test@example.com");
-  expect(captured.email!.subject).toBe("New TomTom map version available");
-  expect(captured.email!.text).toContain("2024");
-  expect(captured.email!.text).toContain("2025");
 
   const state = await env.MAP_VERSION_CHANGES.get<VersionEntry>(
     "last_checked",
@@ -270,11 +227,8 @@ it("scheduled job survives several consecutive days of the page being down", asy
   for (let day = 1; day <= 5; day++) {
     vi.setSystemTime(FIXED_NOW_MS + day * ONE_DAY_MS);
     stubMapVersionPageDown();
-    const outage = captureNotificationEmail();
 
     await expect(runScheduledCheck()).rejects.toThrow();
-
-    expect(outage.email!.subject).toBe("Error in TomTom map version check");
 
     const state = await env.MAP_VERSION_CHANGES.get<VersionEntry>(
       "last_checked",
@@ -293,13 +247,8 @@ it("scheduled job survives several consecutive days of the page being down", asy
 
   vi.setSystemTime(FIXED_NOW_MS + 6 * ONE_DAY_MS);
   stubMapVersionPage("2025");
-  const recovery = captureNotificationEmail();
 
   await runScheduledCheck();
-
-  expect(recovery.email!.subject).toBe("New TomTom map version available");
-  expect(recovery.email!.text).toContain("2024");
-  expect(recovery.email!.text).toContain("2025");
 
   const state = await env.MAP_VERSION_CHANGES.get<VersionEntry>(
     "last_checked",
@@ -311,31 +260,9 @@ it("scheduled job survives several consecutive days of the page being down", asy
   expect(await env.MAP_VERSION_CHANGES.get("last_change")).not.toBeNull();
 });
 
-it("scheduled job suppresses repeated error alerts within 24h when checked hourly", async () => {
-  await seedCurrentState("2024");
-  const emails = captureNotificationEmails();
-
-  stubMapVersionPageDown();
-  await expect(runScheduledCheck()).rejects.toThrow();
-  expect(emails).toHaveLength(1);
-
-  for (let hour = 1; hour <= 5; hour++) {
-    vi.setSystemTime(FIXED_NOW_MS + hour * ONE_HOUR_MS);
-    stubMapVersionPageDown();
-    await expect(runScheduledCheck()).rejects.toThrow();
-  }
-  expect(emails).toHaveLength(1);
-
-  vi.setSystemTime(FIXED_NOW_MS + ONE_DAY_MS + ONE_HOUR_MS);
-  stubMapVersionPageDown();
-  await expect(runScheduledCheck()).rejects.toThrow();
-  expect(emails).toHaveLength(2);
-});
-
-it("scheduled job alerts on and retries a change whose record failed to save", async () => {
+it("scheduled job retries a change whose record failed to save", async () => {
   await seedCurrentState("2024");
   stubMapVersionPage("2025");
-  const alert = captureNotificationEmail();
 
   const putSpy = vi
     .spyOn(env.MAP_VERSION_CHANGES, "put")
@@ -344,9 +271,6 @@ it("scheduled job alerts on and retries a change whose record failed to save", a
   await expect(runScheduledCheck()).rejects.toThrow("KV write failed");
 
   putSpy.mockRestore();
-
-  expect(alert.email!.subject).toBe("Error in TomTom map version check");
-  expect(alert.email!.text).toContain("KV write failed");
 
   const stateAfterFailure = await env.MAP_VERSION_CHANGES.get<VersionEntry>(
     "last_checked",
@@ -357,13 +281,8 @@ it("scheduled job alerts on and retries a change whose record failed to save", a
 
   vi.setSystemTime(FIXED_NOW_MS + ONE_HOUR_MS);
   stubMapVersionPage("2025");
-  const captured = captureNotificationEmail();
 
   await runScheduledCheck();
-
-  expect(captured.email!.subject).toBe("New TomTom map version available");
-  expect(captured.email!.text).toContain("2024");
-  expect(captured.email!.text).toContain("2025");
 
   const state = await env.MAP_VERSION_CHANGES.get<VersionEntry>(
     "last_checked",

@@ -17,7 +17,6 @@ type VersionChange = {
   to_version: string;
 };
 
-const ERROR_ALERT_THROTTLE_MS = 24 * 60 * 60 * 1000;
 const FEED_TITLE = "TomTom map version releases";
 const FEED_ID_PREFIX = "tag:tomtom-version.akseli.workers.dev,2026-10-21:";
 // Just enough for a browser to show the raw feed as one title per line.
@@ -275,22 +274,8 @@ export default {
       console.error("Error occurred while checking previous map version.", e);
     }
 
-    let latestVersion: string;
-    try {
-      latestVersion = await fetchMapVersion(env);
-    } catch (e) {
-      console.error(e);
-
-      if (previousVersion) {
-        await reportError("Error occurred while checking map version.", e, env);
-      }
-
-      throw e;
-    }
-
+    const latestVersion = await fetchMapVersion(env);
     const checkedAt = Temporal.Now.instant().epochMilliseconds;
-
-    let change: VersionChange | null = null;
 
     if (!previousVersion) {
       console.log(
@@ -301,40 +286,28 @@ export default {
         `Latest map version is the same as in previous check (${latestVersion})`,
       );
     } else {
-      change = {
+      const change: VersionChange = {
         created_at: checkedAt,
         from_version: previousVersion,
         to_version: latestVersion,
       };
-    }
-
-    try {
-      if (change) {
-        const key = getTodayDate();
-        await env.MAP_VERSION_CHANGES.put(key, JSON.stringify(change), {
-          metadata: change,
-        });
-        await env.MAP_VERSION_CHANGES.put("last_change", key);
-      }
-
-      await env.MAP_VERSION_CHANGES.put(
-        "last_checked",
-        JSON.stringify({
-          version: latestVersion,
-          checked_at: checkedAt,
-        } satisfies VersionEntry),
+      const key = getTodayDate();
+      await env.MAP_VERSION_CHANGES.put(key, JSON.stringify(change), {
+        metadata: change,
+      });
+      await env.MAP_VERSION_CHANGES.put("last_change", key);
+      console.log(
+        `Map version changed from ${change.from_version} to ${change.to_version}`,
       );
-    } catch (e) {
-      console.error(e);
-      await reportError("Error occurred while saving map version.", e, env);
-      throw e;
     }
 
-    if (change) {
-      const message = `Map version changed from ${change.from_version} to ${change.to_version}`;
-      console.log(message);
-      await sendEmail("New TomTom map version available", message, env);
-    }
+    await env.MAP_VERSION_CHANGES.put(
+      "last_checked",
+      JSON.stringify({
+        version: latestVersion,
+        checked_at: checkedAt,
+      } satisfies VersionEntry),
+    );
   },
 };
 
@@ -364,60 +337,6 @@ function getCurrentState(env: Env): Promise<VersionEntry | null> {
   return env.MAP_VERSION_CHANGES.get<VersionEntry>("last_checked", {
     type: "json",
   });
-}
-
-async function sendEmail(
-  subject: string,
-  message: string,
-  env: Env,
-): Promise<void> {
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${env.RESEND_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from: "TomTom Map version checker <noreply@notifications.akselinurmio.fi>",
-      to: env.NOTIFY_EMAIL,
-      subject: subject,
-      text: message,
-    }),
-  });
-
-  if (!res.ok) {
-    console.error(
-      `Failed to send notification email, status ${
-        res.status
-      }: ${await res.text()}`,
-    );
-    throw new Error("Failed to send notification email");
-  }
-}
-
-async function reportError(
-  message: string,
-  exception: unknown,
-  env: Env,
-): Promise<void> {
-  const now = Temporal.Now.instant().epochMilliseconds;
-  const lastAlertRaw = await env.MAP_VERSION_CHANGES.get("last_error_alert");
-  const lastAlert = lastAlertRaw === null ? NaN : Number(lastAlertRaw);
-
-  if (
-    Number.isInteger(lastAlert) &&
-    now - lastAlert < ERROR_ALERT_THROTTLE_MS
-  ) {
-    console.log(
-      "Suppressing error alert email; one was already sent within the last 24h",
-    );
-    return;
-  }
-
-  const fullMessage = `${message}\n\n${exception}`;
-  await sendEmail("Error in TomTom map version check", fullMessage, env);
-  await env.MAP_VERSION_CHANGES.put("last_error_alert", String(now));
 }
 
 function getTodayDate(): string {
